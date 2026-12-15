@@ -1,6 +1,15 @@
 # ホテル地下施設 予約管理ツール
 
-ホテル地下施設(カラオケ・岩盤浴・PJ・ランドリー)の予約管理をGoogleスプレッドシートからWebアプリへ移行するプロジェクトです。仕様の詳細は [docs/](docs/) 配下を参照してください。
+ホテル地下施設(カラオケ・岩盤浴・PJ・ランドリー)の予約管理をGoogleスプレッドシートからWebアプリへ移行するプロジェクトです。スタッフが予約表を見ながら予約の登録・変更・キャンセルを行い、管理者が施設や部屋番号を管理します。仕様の詳細は [docs/](docs/) 配下を参照してください。
+
+## 現在できること
+
+- **一般スタッフ**(`/staff`): 共通アクセスコードでログインし、予約表の確認、予約の新規登録・変更・キャンセル・利用中への切り替えができる
+- **管理者**(`/admin`): メールアドレスとパスワードでログインし、施設と部屋番号の追加・編集・有効/無効の切り替えができる
+- 予約の重複は、PostgreSQLの部分EXCLUDE制約でDB側でも防止する
+- 予約の変更履歴を監査ログに記録する
+
+開発の進み具合は、下の「開発の進捗」を参照してください。
 
 - [docs/01-requirements.md](docs/01-requirements.md) 要件定義書
 - [docs/05-database-design.md](docs/05-database-design.md) データベース設計・ER図
@@ -11,6 +20,8 @@
 - Next.js(App Router)/ React / TypeScript
 - Tailwind CSS + shadcn/ui
 - Prisma(スキーマ管理)+ Supabase(PostgreSQL)
+- 入力検証:Zod + React Hook Form
+- 認証:署名付きセッション(スタッフと管理者で別の鍵)、パスワードは bcrypt でハッシュ化
 - 重複予約防止:PostgreSQLの部分EXCLUDE制約(`prisma/manual-migrations/`)
 
 ## セットアップ手順
@@ -33,7 +44,18 @@ npm install
 cp .env.example .env
 ```
 
-`.env` を開き、Supabaseから取得した値を設定してください。`.env` はGit管理対象外です。
+`.env` を開き、値を設定してください。`.env` はGit管理対象外です。
+
+| 変数 | 内容 |
+|---|---|
+| `DATABASE_URL` | Supabaseのトランザクションプーラー(実行時に使用) |
+| `DIRECT_URL` | Supabaseのセッションプーラー(マイグレーション時に使用) |
+| `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabaseの接続情報(現時点ではコード内で未使用) |
+| `SUPABASE_SERVICE_ROLE_KEY` | サーバー専用のキー。クライアントへ公開しない |
+| `ADMIN_SESSION_SECRET` | 管理者セッションの署名鍵(ランダムな長い文字列) |
+| `STAFF_SESSION_SECRET` | 一般スタッフセッションの署名鍵(管理者用とは別の値にする) |
+| `CRON_SECRET` | Vercel Cronからのリクエスト検証用 |
+| `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` / `SEED_STAFF_ACCESS_CODE` | シード投入時だけ使う初期の管理者とアクセスコード |
 
 ### 4. データベースのマイグレーション
 
@@ -56,7 +78,7 @@ npx prisma migrate dev
 npx prisma db seed
 ```
 
-施設6件・部屋番号55件・システム設定(予約可能日数など)・管理者アカウント1件が投入されます。**シードで作成される管理者パスワードは仮のものなので、本番投入前に必ず変更してください。**
+施設6件・部屋番号55件・システム設定(予約可能日数など)・管理者アカウント1件が投入されます。**シードで作成される管理者パスワードとスタッフ用アクセスコードは仮のものなので、本番投入前に必ず変更してください。**
 
 ### 6. 開発サーバーの起動
 
@@ -79,32 +101,38 @@ npm run dev
 | `npx prisma studio`    | DBの中身をブラウザで確認                |
 | `npx prisma generate`  | schema.prisma からPrisma Clientを再生成 |
 
-## ディレクトリ構成(現時点)
+## ディレクトリ構成
 
 ```
-docs/                          仕様書一式
+docs/                          仕様書一式(要件・業務ルール・画面・DB・API・認証・テスト計画など)
 prisma/
   schema.prisma                DBスキーマ定義
+  migrations/                  マイグレーション
   manual-migrations/           PrismaのDSLで表現できない制約(EXCLUDE制約等)のSQL
   seed.ts                      初期データ投入スクリプト
 src/
-  app/                         Next.js App Router
-  components/ui/               shadcn/uiコンポーネント
+  app/
+    staff/                     一般スタッフ画面(ログイン・予約表)
+    admin/                     管理者画面(ログイン・施設管理・部屋番号管理)
+  actions/                     Server Actions(認証・施設・部屋・予約)
+  components/
+    staff/                     予約表・予約フォームなど
+    admin/                     施設・部屋の編集フォームなど
+    ui/                        shadcn/uiコンポーネント
   lib/
+    auth/, session.ts          認証とセッション
+    validation/                入力検証のスキーマ(Zod)
+    reservation-grid.ts        予約表の座標計算
+    audit.ts                   監査ログの記録
     prisma.ts                  Prisma Clientの共有インスタンス
-    utils.ts                   shadcn/ui付属のユーティリティ
   generated/prisma/            Prisma Clientの生成コード(Git管理対象外)
 ```
 
-一般スタッフ画面・管理者画面・Server Actions等はフェーズ5以降で追加していきます。
+## 開発の進捗
 
-## 現時点で未実装の部分
+開発は [docs/10-deployment-operation.md](docs/10-deployment-operation.md) の開発フェーズ計画(フェーズ1〜15)に沿って進めています。
 
-- 一般スタッフ画面・管理者画面のUI(フェーズ5〜9)
-- 認証(共通アクセスコード・管理者ログイン、フェーズ5)
-- 予約系Server Actions([docs/06-api-design.md](docs/06-api-design.md)、フェーズ7)
-- 自動処理・通知([docs/03-notification-jobs.md](docs/03-notification-jobs.md)、フェーズ10〜11)
-- アナリティクス(フェーズ13)
-- テスト一式(フェーズ14)
-
-開発は [docs/10-deployment-operation.md](docs/10-deployment-operation.md) の開発フェーズ計画に沿って、フェーズごとに進めます。
+| 状態 | 内容 |
+|---|---|
+| 実装済み | 管理者・スタッフの認証、施設・部屋番号の管理、予約の登録・変更・キャンセル・利用中への切り替え、予約表の画面 |
+| 未実装 | ドラッグ&ドロップ、自動ステータス更新・清掃、通知([docs/03-notification-jobs.md](docs/03-notification-jobs.md))、施設の利用停止、アナリティクス、テスト一式、Vercelへの公開 |
